@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Kuramanime</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_explore">Explore</string>
+    <string name="nav_schedule">Jadwal Rilis</string>
+    <string name="nav_download">Download</string>
+    <string name="nav_me">Me</string>
+    <string name="badge_new">New</string>
+    <string name="search_hint">Cari anime sub Indo...</string>
+    <string name="pill_vip_schedule">Koleksi</string>
+    <string name="tab_for_you">Untukmu</string>
+    <string name="tab_ongoing">Sedang Tayang</string>
+    <string name="tab_completed">Selesai Tayang</string>
+    <string name="tab_movie">Movie</string>
+    <string name="tab_donghua">Donghua</string>
+    <string name="smart_enhance_title">SMART ENHANCE</string>
+    <string name="smart_enhance_subtitle">Immersive visual experience</string>
+    <string name="smart_enhance_enabled">Smart Enhance enabled.</string>
+    <string name="smart_enhance_disabled">Smart Enhance disabled.</string>
+    <string name="select_decoder">Select decoder</string>
+    <string name="retry">Coba Lagi</string>
+    <string name="verify_cloudflare">Verifikasi Browser</string>
+</resources>

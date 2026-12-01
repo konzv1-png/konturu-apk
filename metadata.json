@@ -1,0 +1,6 @@
+{
+  "name": "Kuramanime",
+  "description": "Aplikasi streaming anime sub Indo dengan tampilan sinematik, jadwal rilis harian, dan pemutar video Smart Enhance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
