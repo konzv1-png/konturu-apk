@@ -75,16 +75,38 @@ enum class MainTab(
 fun KuramanimeBottomNavBar(
   selectedTab: MainTab,
   onSelectTab: (MainTab) -> Unit,
+  useLiquidGlass: Boolean = false,
+  accentTint: Color = KuramaGreen,
   modifier: Modifier = Modifier,
 ) {
-  Column(
-    modifier =
+  val containerModifier =
+    if (useLiquidGlass) {
+      modifier
+        .fillMaxWidth()
+        .background(Color(0xFF0B0E17).copy(alpha = 0.72f))
+        .background(
+          androidx.compose.ui.graphics.Brush.horizontalGradient(
+            colors =
+              listOf(
+                Color.White.copy(alpha = 0.08f),
+                accentTint.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.06f),
+              ),
+          ),
+        )
+        .windowInsetsPadding(WindowInsets.navigationBars)
+    } else {
       modifier
         .fillMaxWidth()
         .background(DarkSurface.copy(alpha = 0.98f))
-        .windowInsetsPadding(WindowInsets.navigationBars),
-  ) {
-    HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle.copy(alpha = 0.6f))
+        .windowInsetsPadding(WindowInsets.navigationBars)
+    }
+
+  Column(modifier = containerModifier) {
+    HorizontalDivider(
+      thickness = if (useLiquidGlass) 0.8.dp else 0.5.dp,
+      color = if (useLiquidGlass) Color.White.copy(alpha = 0.24f) else BorderSubtle.copy(alpha = 0.6f),
+    )
     Row(
       modifier = Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 4.dp),
       horizontalArrangement = Arrangement.SpaceAround,
@@ -92,13 +114,13 @@ fun KuramanimeBottomNavBar(
     ) {
       MainTab.entries.forEach { tab ->
         val selected = tab == selectedTab
-        val tint = if (selected) KuramaGreen else TextMuted
+        val tint = if (selected) KuramaGreen else if (useLiquidGlass) Color.White.copy(alpha = 0.68f) else TextMuted
         val interactionSource = remember { MutableInteractionSource() }
 
         Box(
           modifier =
             Modifier.weight(1f)
-              .height(56.dp)
+              .height(54.dp)
               .clip(RoundedCornerShape(12.dp))
               .clickable(
                 interactionSource = interactionSource,

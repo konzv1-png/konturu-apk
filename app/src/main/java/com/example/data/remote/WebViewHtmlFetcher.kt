@@ -339,6 +339,9 @@ class WebViewHtmlFetcher(private val context: Context) {
                   }
                 } catch(e) {}
                 var vids = [];
+                document.querySelectorAll('video, audio').forEach(function(m) {
+                  try { m.muted = true; m.volume = 0; if (!m.paused && m.pause) m.pause(); } catch(e) {}
+                });
                 document.querySelectorAll('video, video source').forEach(function(el) {
                   var s = el.currentSrc || el.src || el.getAttribute('src') || el.getAttribute('data-src') || '';
                   if (s && s.indexOf('http') === 0) vids.push(s + '|' + (el.getAttribute('size') || el.getAttribute('label') || 'HD'));
@@ -549,6 +552,9 @@ class WebViewHtmlFetcher(private val context: Context) {
                 } catch(e) {}
                 var cur = window.location.href || '';
                 if (cur.toLowerCase().indexOf('pixeldrain.') !== -1) return cur;
+                document.querySelectorAll('video, audio').forEach(function(m) {
+                  try { m.muted = true; m.volume = 0; if (!m.paused && m.pause) m.pause(); } catch(e) {}
+                });
                 var v = document.querySelector('video source, video');
                 if (v) {
                   var vs = v.currentSrc || v.src || v.getAttribute('src') || '';

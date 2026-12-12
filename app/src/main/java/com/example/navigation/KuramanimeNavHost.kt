@@ -1,16 +1,30 @@
 package com.example.navigation
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -20,7 +34,9 @@ import androidx.navigation.toRoute
 import com.example.AppContainer
 import com.example.ui.components.CloudflareVerifyDialog
 import com.example.ui.components.KuramanimeBottomNavBar
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MainTab
+import kotlinx.coroutines.delay
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DownloadScreen
 import com.example.ui.screens.ExploreScreen
@@ -32,6 +48,7 @@ import com.example.ui.state.DetailViewModel
 import com.example.ui.state.MainViewModel
 import com.example.ui.state.PlayerViewModel
 import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.KuramaGreen
 import kotlinx.serialization.Serializable
 
 @Serializable object RouteMain
@@ -50,9 +67,32 @@ data class RoutePlayer(
 )
 
 @Composable
-fun KuramanimeNavHost(appContainer: AppContainer) {
+fun KuramanimeNavHost(
+  appContainer: AppContainer,
+  malRedirectUri: Uri? = null,
+  onConsumedMalRedirectUri: () -> Unit = {},
+) {
+  val context = LocalContext.current
   val navController = rememberNavController()
   val mainViewModel: MainViewModel = viewModel(factory = MainViewModel.factory(appContainer.repository))
+
+  val malPendingAuthUri by mainViewModel.malPendingAuthUri.collectAsStateWithLifecycle()
+  val malFeedbackMessage by mainViewModel.malFeedbackMessage.collectAsStateWithLifecycle()
+
+  LaunchedEffect(malRedirectUri) {
+    val uri = malRedirectUri ?: return@LaunchedEffect
+    mainViewModel.handleMalRedirect(uri)
+    onConsumedMalRedirectUri()
+  }
+
+  LaunchedEffect(malPendingAuthUri) {
+    val authUri = malPendingAuthUri ?: return@LaunchedEffect
+    runCatching {
+      val intent = Intent(Intent.ACTION_VIEW, authUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(intent)
+    }
+    mainViewModel.clearPendingMalAuthUri()
+  }
 
   var verifyUrl by remember { mutableStateOf<String?>(null) }
   var selectedTab by remember { mutableStateOf(MainTab.HOME) }
@@ -74,6 +114,12 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
       val history by mainViewModel.history.collectAsStateWithLifecycle()
       val bookmarks by mainViewModel.bookmarks.collectAsStateWithLifecycle()
       val downloads by mainViewModel.downloads.collectAsStateWithLifecycle()
+      val malSession by mainViewModel.malSession.collectAsStateWithLifecycle()
+      val malAutoSync by mainViewModel.malAutoSync.collectAsStateWithLifecycle()
+      val malSyncLinks by mainViewModel.malSyncLinks.collectAsStateWithLifecycle()
+      val malIsBusy by mainViewModel.malIsBusy.collectAsStateWithLifecycle()
+
+      var tabBackdropAccent by remember { mutableStateOf(KuramaGreen) }
 
       Scaffold(
         containerColor = DarkBackground,
@@ -84,10 +130,13 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
               meInitialSection = 0
               selectedTab = it
             },
+            useLiquidGlass = true,
+            accentTint = tabBackdropAccent,
           )
         },
       ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
+        val bottomBarPadding = innerPadding.calculateBottomPadding()
+        Box(modifier = Modifier.fillMaxSize()) {
           when (selectedTab) {
             MainTab.HOME -> {
               HomeScreen(
@@ -107,6 +156,8 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                 onLoadMoreSection = { section -> mainViewModel.loadMoreHomeSection(section) },
                 onRetry = { mainViewModel.loadHome() },
                 onOpenBrowserVerify = { url -> verifyUrl = url },
+                bottomContentPadding = bottomBarPadding,
+                onBackdropAccentChanged = { tabBackdropAccent = it },
               )
             }
 
@@ -124,6 +175,8 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                   navController.navigate(RouteDetail(animeId = anime.id, detailUrl = anime.detailUrl))
                 },
                 onOpenBrowserVerify = { url -> verifyUrl = url },
+                bottomContentPadding = bottomBarPadding,
+                onBackdropAccentChanged = { tabBackdropAccent = it },
               )
             }
 
@@ -137,6 +190,8 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                   navController.navigate(RouteDetail(animeId = anime.id, detailUrl = anime.detailUrl))
                 },
                 onOpenBrowserVerify = { url -> verifyUrl = url },
+                bottomContentPadding = bottomBarPadding,
+                onBackdropAccentChanged = { tabBackdropAccent = it },
               )
             }
 
@@ -158,6 +213,8 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                 },
                 onRetryDownload = { mainViewModel.retryDownload(it) },
                 onDeleteDownload = { mainViewModel.deleteDownload(it) },
+                bottomContentPadding = bottomBarPadding,
+                onBackdropAccentChanged = { tabBackdropAccent = it },
               )
             }
 
@@ -166,6 +223,11 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                 preferences = preferences,
                 history = history,
                 bookmarks = bookmarks,
+                malSession = malSession,
+                malAutoSync = malAutoSync,
+                malSyncLinks = malSyncLinks,
+                isMalConfigured = mainViewModel.isMalConfigured,
+                malIsBusy = malIsBusy,
                 initialSection = meInitialSection,
                 onResumeHistory = { hist ->
                   navController.navigate(
@@ -197,6 +259,15 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
                 },
                 onUpdateBaseUrl = { mainViewModel.updateBaseUrl(it) },
                 onOpenBrowserVerify = { url -> verifyUrl = url },
+                onMalLogin = { mainViewModel.startMalLogin() },
+                onMalLogout = { mainViewModel.logoutMal() },
+                onMalRefreshProfile = { mainViewModel.refreshMalProfile() },
+                onToggleMalAutoSync = { mainViewModel.setMalAutoSync(it) },
+                onMalSyncAllHistory = { includeBookmarks ->
+                  mainViewModel.syncAllHistoryToMal(includeBookmarks)
+                },
+                bottomContentPadding = bottomBarPadding,
+                onBackdropAccentChanged = { tabBackdropAccent = it },
               )
             }
           }
@@ -215,6 +286,13 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
       val lastHistory by detailVm.lastHistory.collectAsStateWithLifecycle()
       val downloadPickerState by detailVm.downloadPickerState.collectAsStateWithLifecycle()
       val downloadFeedbackMessage by detailVm.downloadFeedbackMessage.collectAsStateWithLifecycle()
+      val malSession by detailVm.malSession.collectAsStateWithLifecycle()
+      val malLink by detailVm.malLink.collectAsStateWithLifecycle()
+      val malSyncPickerState by detailVm.malSyncPickerState.collectAsStateWithLifecycle()
+      val malExtendedInfoState by detailVm.malExtendedInfoState.collectAsStateWithLifecycle()
+      val pvStreams by detailVm.pvStreamCandidates.collectAsStateWithLifecycle()
+      val selectedPvIndex by detailVm.selectedPvIndex.collectAsStateWithLifecycle()
+      val isResolvingPv by detailVm.isResolvingPv.collectAsStateWithLifecycle()
 
       DetailScreen(
         detailState = detailState,
@@ -222,6 +300,14 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
         lastHistory = lastHistory,
         downloadPickerState = downloadPickerState,
         downloadFeedbackMessage = downloadFeedbackMessage,
+        malSession = malSession,
+        malLink = malLink,
+        malSyncPickerState = malSyncPickerState,
+        malExtendedInfoState = malExtendedInfoState,
+        pvStreams = pvStreams,
+        selectedPvIndex = selectedPvIndex,
+        isResolvingPv = isResolvingPv,
+        onSelectPv = { idx -> detailVm.selectPvIndex(idx) },
         onBack = { navController.popBackStack() },
         onToggleBookmark = { detailVm.toggleBookmark() },
         onPlayEpisode = { detail, ep ->
@@ -241,6 +327,16 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
         onConfirmDownloadSource = { src -> detailVm.confirmDownloadWithSource(src) },
         onDismissDownloadPicker = { detailVm.dismissDownloadPicker() },
         onClearDownloadFeedback = { detailVm.clearDownloadFeedback() },
+        onConnectMal = { mainViewModel.startMalLogin() },
+        onOpenMalSync = { detailVm.openMalSyncDialog() },
+        onQuickMarkCompletedMal = { detailVm.quickMarkCompletedOnMal() },
+        onSearchMalCandidates = { q -> detailVm.searchMalCandidates(q) },
+        onSelectMalCandidate = { cand -> detailVm.selectMalCandidate(cand) },
+        onUpdateMalStatus = { st -> detailVm.updateMalDialogStatus(st) },
+        onUpdateMalEpisodes = { eps -> detailVm.updateMalDialogEpisodes(eps) },
+        onUpdateMalScore = { sc -> detailVm.updateMalDialogScore(sc) },
+        onSubmitMalSync = { detailVm.submitMalSync() },
+        onDismissMalSync = { detailVm.dismissMalSyncDialog() },
         onRelatedAnimeClick = { rel ->
           navController.navigate(RouteDetail(animeId = rel.id, detailUrl = rel.detailUrl))
         },
@@ -331,5 +427,32 @@ fun KuramanimeNavHost(appContainer: AppContainer) {
         verifyUrl = null
       },
     )
+  }
+
+  if (!malFeedbackMessage.isNullOrBlank()) {
+    LaunchedEffect(malFeedbackMessage) {
+      delay(3400L)
+      mainViewModel.clearMalFeedback()
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+      LiquidGlassSurface(
+        tintColor = Color(0xFF2E51A2),
+        shape = RoundedCornerShape(16.dp),
+        baseAlpha = 0.70f,
+        tintAlpha = 0.28f,
+        modifier =
+          Modifier.align(Alignment.BottomCenter)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 16.dp, vertical = 78.dp),
+      ) {
+        Text(
+          text = malFeedbackMessage.orEmpty(),
+          color = Color.White,
+          fontSize = 13.sp,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+      }
+    }
   }
 }

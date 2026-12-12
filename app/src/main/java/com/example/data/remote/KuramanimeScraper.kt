@@ -224,6 +224,15 @@ class KuramanimeScraper(private val fetcher: WebViewHtmlFetcher) {
 
     val episodes = parseEpisodesFromDetail(doc, baseUrl, fullUrl)
     val related = parseAnimeCards(doc, baseUrl).filterNot { it.id == id }.take(9)
+    val malIdHint =
+      doc.select("a[href*=myanimelist.net/anime/]")
+        .firstNotNullOfOrNull { el ->
+          Regex("myanimelist\\.net/anime/(\\d+)")
+            .find(el.attr("href"))
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        }
 
     return AnimeDetail(
       id = id,
@@ -244,6 +253,7 @@ class KuramanimeScraper(private val fetcher: WebViewHtmlFetcher) {
       genres = genres,
       episodes = episodes,
       relatedAnime = related,
+      malIdHint = malIdHint,
     )
   }
 

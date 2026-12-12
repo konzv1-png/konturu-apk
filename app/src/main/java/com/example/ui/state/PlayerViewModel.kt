@@ -76,6 +76,7 @@ class PlayerViewModel(
   val resumePositionMs: StateFlow<Long> = _resumePositionMs.asStateFlow()
 
   private val failedSourceUrls = linkedSetOf<String>()
+  private var lastAutoSyncedEpisode: Int? = null
 
   init {
     viewModelScope.launch {
@@ -502,6 +503,8 @@ class PlayerViewModel(
 
   fun persistProgress(positionMs: Long, durationMs: Long) {
     if (durationMs <= 0L) return
+    val currentEp = _currentEpisodeNumber.value
+    val ratio = positionMs.toFloat() / durationMs.toFloat()
     viewModelScope.launch {
       repository.saveWatchProgress(
         animeId = animeId,
@@ -509,12 +512,25 @@ class PlayerViewModel(
         animeTitle = animeTitle,
         posterUrl = posterUrl,
         detailUrl = detailUrl,
-        episodeNumber = _currentEpisodeNumber.value,
-        episodeLabel = "Episode ${_currentEpisodeNumber.value}",
+        episodeNumber = currentEp,
+        episodeLabel = "Episode $currentEp",
         watchUrl = _currentWatchUrl.value,
         positionMs = positionMs,
         durationMs = durationMs,
       )
+      if (ratio >= 0.70f && lastAutoSyncedEpisode != currentEp) {
+        lastAutoSyncedEpisode = currentEp
+        val synced =
+          repository.autoSyncEpisodeIfConnected(
+            kuramaAnimeId = animeId,
+            title = animeTitle,
+            episodeNumber = currentEp,
+          )
+        if (synced != null) {
+          _switchErrorMessage.value =
+            "MyAnimeList: ${synced.syncedStatus.labelId} (Ep ${synced.syncedWatchedEpisodes})"
+        }
+      }
     }
   }
 

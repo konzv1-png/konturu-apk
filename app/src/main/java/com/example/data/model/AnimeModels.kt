@@ -90,6 +90,7 @@ data class AnimeDetail(
   val genres: List<String> = emptyList(),
   val episodes: List<EpisodeItem> = emptyList(),
   val relatedAnime: List<AnimeItem> = emptyList(),
+  val malIdHint: Int? = null,
 )
 
 enum class SmartEnhanceMode(

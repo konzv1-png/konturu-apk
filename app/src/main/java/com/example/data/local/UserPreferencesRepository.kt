@@ -9,17 +9,24 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.DecoderMode
+import com.example.data.model.MalAuthSession
+import com.example.data.model.MalSyncLink
 import com.example.data.model.SmartEnhanceMode
 import com.example.data.model.SubtitleFontPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "kuramanime_prefs")
 
@@ -66,7 +73,35 @@ class UserPreferencesRepository(private val context: Context) {
     val SUBTITLE_FONT_SCALE = floatPreferencesKey("subtitle_font_scale")
     val SUBTITLE_OUTLINE_THICKNESS = floatPreferencesKey("subtitle_outline_thickness")
     val SUBTITLE_BOTTOM_PADDING_DP = floatPreferencesKey("subtitle_bottom_padding_dp")
+    val MAL_SESSION_JSON = stringPreferencesKey("mal_session_json")
+    val MAL_AUTO_SYNC = booleanPreferencesKey("mal_auto_sync")
+    val MAL_SYNC_LINKS_JSON = stringPreferencesKey("mal_sync_links_json")
+    val MAL_PENDING_VERIFIER = stringPreferencesKey("mal_pending_verifier")
+    val MAL_PENDING_STATE = stringPreferencesKey("mal_pending_state")
+    val MAL_PENDING_CREATED_MS = longPreferencesKey("mal_pending_created_ms")
   }
+
+  private val malJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+  }
+
+  val malSessionFlow: Flow<MalAuthSession?> =
+    context.dataStore.data.map { prefs ->
+      val raw = prefs[Keys.MAL_SESSION_JSON].orEmpty()
+      if (raw.isBlank()) null
+      else runCatching { malJson.decodeFromString<MalAuthSession>(raw) }.getOrNull()
+    }
+
+  val malAutoSyncFlow: Flow<Boolean> =
+    context.dataStore.data.map { prefs -> prefs[Keys.MAL_AUTO_SYNC] ?: true }
+
+  val malSyncLinksFlow: Flow<Map<String, MalSyncLink>> =
+    context.dataStore.data.map { prefs ->
+      val raw = prefs[Keys.MAL_SYNC_LINKS_JSON].orEmpty()
+      if (raw.isBlank()) emptyMap()
+      else runCatching { malJson.decodeFromString<Map<String, MalSyncLink>>(raw) }.getOrDefault(emptyMap())
+    }
 
   val preferencesFlow: Flow<PlayerPreferences> =
     context.dataStore.data.map { prefs ->
@@ -229,5 +264,68 @@ class UserPreferencesRepository(private val context: Context) {
       }
     }
     return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+  }
+
+  suspend fun savePendingMalPkce(codeVerifier: String, state: String) {
+    context.dataStore.edit {
+      it[Keys.MAL_PENDING_VERIFIER] = codeVerifier
+      it[Keys.MAL_PENDING_STATE] = state
+      it[Keys.MAL_PENDING_CREATED_MS] = System.currentTimeMillis()
+    }
+  }
+
+  suspend fun consumePendingMalPkce(returnedState: String): String? {
+    val prefs = context.dataStore.data.first()
+    val expectedState = prefs[Keys.MAL_PENDING_STATE].orEmpty()
+    val verifier = prefs[Keys.MAL_PENDING_VERIFIER].orEmpty()
+    val createdMs = prefs[Keys.MAL_PENDING_CREATED_MS] ?: 0L
+
+    // Clear immediately so authorization codes/states cannot be replayed
+    context.dataStore.edit {
+      it.remove(Keys.MAL_PENDING_VERIFIER)
+      it.remove(Keys.MAL_PENDING_STATE)
+      it.remove(Keys.MAL_PENDING_CREATED_MS)
+    }
+
+    if (expectedState.isBlank() || returnedState.isBlank() || verifier.isBlank()) return null
+    val stateMatches =
+      MessageDigest.isEqual(
+        expectedState.toByteArray(Charsets.UTF_8),
+        returnedState.toByteArray(Charsets.UTF_8),
+      )
+    val notExpired = System.currentTimeMillis() - createdMs <= 15 * 60 * 1000L
+    return if (stateMatches && notExpired) verifier else null
+  }
+
+  suspend fun saveMalSession(session: MalAuthSession) {
+    context.dataStore.edit {
+      it[Keys.MAL_SESSION_JSON] = malJson.encodeToString(session)
+    }
+  }
+
+  suspend fun clearMalSession() {
+    context.dataStore.edit {
+      it.remove(Keys.MAL_SESSION_JSON)
+      it.remove(Keys.MAL_PENDING_VERIFIER)
+      it.remove(Keys.MAL_PENDING_STATE)
+      it.remove(Keys.MAL_PENDING_CREATED_MS)
+    }
+  }
+
+  suspend fun setMalAutoSync(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.MAL_AUTO_SYNC] = enabled }
+  }
+
+  suspend fun upsertMalSyncLink(link: MalSyncLink) {
+    context.dataStore.edit { prefs ->
+      val current =
+        prefs[Keys.MAL_SYNC_LINKS_JSON]
+          ?.takeIf { it.isNotBlank() }
+          ?.let { raw -> runCatching { malJson.decodeFromString<Map<String, MalSyncLink>>(raw) }.getOrNull() }
+          .orEmpty()
+          .toMutableMap()
+      current[link.kuramaAnimeId] = link
+      prefs[Keys.MAL_SYNC_LINKS_JSON] = malJson.encodeToString(current)
+    }
   }
 }

@@ -14,12 +14,24 @@ import com.example.data.model.DecoderMode
 import com.example.data.model.EpisodeStreamResult
 import com.example.data.model.HomeCatalog
 import com.example.data.model.HomeCategory
+import com.example.data.model.MalAnimeCandidate
+import com.example.data.model.MalAuthSession
+import com.example.data.model.MalBatchSyncSummary
+import com.example.data.model.MalStatus
+import com.example.data.model.MalSyncLink
+import com.example.data.model.MalAnimeExtendedInfo
+import com.example.data.model.PvDirectStream
 import com.example.data.model.ScheduleDay
 import android.net.Uri
 import com.example.data.model.SmartEnhanceMode
 import com.example.data.model.SubtitleFontPreset
 import com.example.data.model.VideoSource
 import com.example.data.remote.KuramanimeScraper
+import com.example.data.remote.MalApiException
+import com.example.data.remote.MalMetadataClient
+import com.example.data.remote.MalUnauthorizedException
+import com.example.data.remote.MyAnimeListApi
+import com.example.data.remote.PvStreamResolver
 import com.example.data.remote.WebViewHtmlFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -30,6 +42,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -42,12 +56,19 @@ class KuramanimeRepository(
   private val scraper: KuramanimeScraper,
   private val fetcher: WebViewHtmlFetcher,
   private val prefsRepo: UserPreferencesRepository,
+  private val malApi: MyAnimeListApi,
+  private val malMetadataClient: MalMetadataClient = MalMetadataClient(),
+  private val pvStreamResolver: PvStreamResolver = PvStreamResolver(),
 ) {
   private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val malRefreshMutex = Mutex()
   private val episodeStreamCache = ConcurrentHashMap<String, EpisodeStreamResult>()
   private val inFlightEpisodeFetches = ConcurrentHashMap<String, Deferred<EpisodeStreamResult>>()
 
   val preferencesFlow: Flow<PlayerPreferences> = prefsRepo.preferencesFlow
+  val malSessionFlow: Flow<MalAuthSession?> = prefsRepo.malSessionFlow
+  val malAutoSyncFlow: Flow<Boolean> = prefsRepo.malAutoSyncFlow
+  val malSyncLinksFlow: Flow<Map<String, MalSyncLink>> = prefsRepo.malSyncLinksFlow
   val bookmarksFlow: Flow<List<BookmarkEntity>> = dao.observeBookmarks()
   val historyFlow: Flow<List<HistoryEntity>> = dao.observeHistory()
   val downloadsFlow: Flow<List<DownloadEntity>> = dao.observeDownloads()
@@ -494,4 +515,466 @@ class KuramanimeRepository(
       scheduleDay = scheduleDay,
       scheduleTime = scheduleTime,
     )
+
+  // --- MyAnimeList OAuth 2.0 (PKCE) & Watch-List Sync ---
+
+  fun isMalClientConfigured(): Boolean = malApi.isClientConfigured()
+
+  suspend fun beginMalOAuth(): Result<Uri> =
+    runCatching {
+      val verifier = malApi.generateCodeVerifier()
+      val state = malApi.generateState()
+      val authUri = malApi.buildAuthorizeUri(verifier, state)
+      prefsRepo.savePendingMalPkce(verifier, state)
+      authUri
+    }
+
+  suspend fun handleMalOAuthCallback(uri: Uri): Result<MalAuthSession> =
+    runCatching {
+      if (uri.scheme != "kuramanime" || uri.host != "mal") {
+        throw MalApiException("Tautan callback MyAnimeList tidak valid.")
+      }
+      val oauthError = uri.getQueryParameter("error")
+      if (!oauthError.isNullOrBlank()) {
+        val desc = uri.getQueryParameter("error_description") ?: oauthError
+        throw MalApiException(
+          if (oauthError == "access_denied") "Login MyAnimeList dibatalkan."
+          else "Otorisasi MyAnimeList gagal: $desc",
+        )
+      }
+      val code = uri.getQueryParameter("code").orEmpty()
+      val returnedState = uri.getQueryParameter("state").orEmpty()
+      if (code.isBlank()) {
+        throw MalApiException("Kode otorisasi MyAnimeList tidak ditemukan.")
+      }
+      val verifier =
+        prefsRepo.consumePendingMalPkce(returnedState)
+          ?: throw MalApiException("Sesi login MyAnimeList tidak cocok atau kedaluwarsa. Coba login lagi.")
+
+      val token = malApi.exchangeAuthorizationCode(code, verifier)
+      val profile = malApi.fetchCurrentUser(token.accessToken)
+      val session =
+        MalAuthSession(
+          accessToken = token.accessToken,
+          refreshToken = token.refreshToken,
+          expiresAtMs = System.currentTimeMillis() + (token.expiresIn * 1000L),
+          username = profile.name.ifBlank { "MAL User" },
+          pictureUrl = profile.picture,
+          watchingCount = profile.animeStatistics?.numWatching ?: 0,
+          completedCount = profile.animeStatistics?.numCompleted ?: 0,
+          totalEntries = profile.animeStatistics?.numItems ?: 0,
+        )
+      prefsRepo.saveMalSession(session)
+      session
+    }
+
+  suspend fun logoutMal() = prefsRepo.clearMalSession()
+
+  suspend fun setMalAutoSync(enabled: Boolean) = prefsRepo.setMalAutoSync(enabled)
+
+  suspend fun refreshMalProfile(): Result<MalAuthSession> =
+    runCatching {
+      withMalToken { token ->
+        val profile = malApi.fetchCurrentUser(token)
+        val existing =
+          prefsRepo.malSessionFlow.first()
+            ?: throw MalUnauthorizedException("Belum login ke MyAnimeList.")
+        val updated =
+          existing.copy(
+            username = profile.name.ifBlank { existing.username },
+            pictureUrl = profile.picture.ifBlank { existing.pictureUrl },
+            watchingCount = profile.animeStatistics?.numWatching ?: existing.watchingCount,
+            completedCount = profile.animeStatistics?.numCompleted ?: existing.completedCount,
+            totalEntries = profile.animeStatistics?.numItems ?: existing.totalEntries,
+          )
+        prefsRepo.saveMalSession(updated)
+        updated
+      }
+    }
+
+  suspend fun findMalMatchesForAnime(
+    title: String,
+    altTitle: String = "",
+    malIdHint: Int? = null,
+    existingMalId: Int? = null,
+  ): Result<List<MalAnimeCandidate>> =
+    runCatching {
+      withMalToken { token ->
+        val results = mutableListOf<MalAnimeCandidate>()
+        val directId = existingMalId ?: malIdHint
+        if (directId != null && directId > 0) {
+          runCatching { malApi.getAnimeById(token, directId) }.getOrNull()?.let { results.add(it) }
+        }
+        val cleanPrimary = MyAnimeListApi.sanitizeSearchQuery(title)
+        if (cleanPrimary.isNotBlank()) {
+          val searched = malApi.searchAnime(token, cleanPrimary, limit = 8)
+          results.addAll(rankMalCandidates(title, altTitle, searched))
+        }
+        val cleanAlt = MyAnimeListApi.sanitizeSearchQuery(altTitle)
+        if (results.size <= 1 && cleanAlt.isNotBlank() && !cleanAlt.equals(cleanPrimary, ignoreCase = true)) {
+          val altSearched = malApi.searchAnime(token, cleanAlt, limit = 6)
+          results.addAll(rankMalCandidates(title, altTitle, altSearched))
+        }
+        results.distinctBy { it.malId }
+      }
+    }
+
+  suspend fun syncAnimeToMal(
+    kuramaAnimeId: String,
+    title: String,
+    altTitle: String = "",
+    totalEpisodesHint: String = "",
+    watchedEpisodeNumber: Int,
+    forceStatus: MalStatus? = null,
+    score: Int? = null,
+    selectedCandidate: MalAnimeCandidate? = null,
+    malIdHint: Int? = null,
+    refreshStatsAfter: Boolean = true,
+  ): Result<MalSyncLink> =
+    runCatching {
+      val existingLink = prefsRepo.malSyncLinksFlow.first()[kuramaAnimeId]
+      val targetCandidate =
+        selectedCandidate
+          ?: run {
+            val matches =
+              findMalMatchesForAnime(
+                title = title,
+                altTitle = altTitle,
+                malIdHint = malIdHint,
+                existingMalId = existingLink?.malId,
+              ).getOrThrow()
+            matches.firstOrNull()
+              ?: throw MalApiException("Judul \"$title\" belum ditemukan di MyAnimeList.")
+          }
+
+      val totalEps =
+        targetCandidate.numEpisodes.takeIf { it > 0 }
+          ?: parseTotalEpisodeCount(totalEpisodesHint)
+          ?: existingLink?.totalEpisodes?.takeIf { it > 0 }
+          ?: 0
+
+      val targetStatus =
+        forceStatus
+          ?: if (totalEps > 0 && watchedEpisodeNumber >= totalEps) {
+            MalStatus.COMPLETED
+          } else {
+            MalStatus.WATCHING
+          }
+
+      val rawWatched =
+        if (targetStatus == MalStatus.COMPLETED && totalEps > 0 && watchedEpisodeNumber <= 0) {
+          totalEps
+        } else if (targetStatus == MalStatus.COMPLETED && totalEps > 0 && watchedEpisodeNumber < totalEps) {
+          // When explicitly marking as completed, MAL expects total episodes if known
+          totalEps
+        } else {
+          watchedEpisodeNumber
+        }
+
+      val clampedWatched =
+        if (totalEps > 0) rawWatched.coerceIn(0, totalEps)
+        else rawWatched.coerceAtLeast(0)
+
+      val updatedDto =
+        withMalToken { token ->
+          malApi.updateMyListStatus(
+            accessToken = token,
+            malId = targetCandidate.malId,
+            status = targetStatus,
+            watchedEpisodes = clampedWatched,
+            score = score,
+          )
+        }
+
+      val savedLink =
+        MalSyncLink(
+          kuramaAnimeId = kuramaAnimeId,
+          malId = targetCandidate.malId,
+          malTitle = targetCandidate.title,
+          malPosterUrl = targetCandidate.posterUrl,
+          totalEpisodes = totalEps,
+          syncedStatus = MalStatus.fromApiValue(updatedDto.status),
+          syncedWatchedEpisodes = updatedDto.numEpisodesWatched,
+          syncedScore = updatedDto.score,
+          lastSyncedAtMs = System.currentTimeMillis(),
+        )
+      prefsRepo.upsertMalSyncLink(savedLink)
+      if (refreshStatsAfter) {
+        runCatching { refreshMalProfile() }
+      }
+      savedLink
+    }
+
+  suspend fun autoSyncEpisodeIfConnected(
+    kuramaAnimeId: String,
+    title: String,
+    episodeNumber: Int,
+  ): MalSyncLink? {
+    if (episodeNumber <= 0) return null
+    val session = prefsRepo.malSessionFlow.first() ?: return null
+    if (session.accessToken.isBlank()) return null
+    if (!prefsRepo.malAutoSyncFlow.first()) return null
+
+    val existingLink = prefsRepo.malSyncLinksFlow.first()[kuramaAnimeId]
+    if (existingLink != null &&
+      existingLink.syncedWatchedEpisodes >= episodeNumber &&
+      (existingLink.syncedStatus == MalStatus.WATCHING || existingLink.syncedStatus == MalStatus.COMPLETED)
+    ) {
+      return existingLink
+    }
+
+    return syncAnimeToMal(
+      kuramaAnimeId = kuramaAnimeId,
+      title = title,
+      watchedEpisodeNumber = episodeNumber,
+      forceStatus = null,
+      refreshStatsAfter = true,
+    ).getOrNull()
+  }
+
+  suspend fun syncAllLocalHistoryToMal(
+    includeBookmarksAsPlanToWatch: Boolean = false,
+  ): Result<MalBatchSyncSummary> =
+    runCatching {
+      withMalToken { _ -> } // ensure authenticated up front
+      val historyList = dao.observeHistory().first()
+      val bookmarkList = if (includeBookmarksAsPlanToWatch) dao.observeBookmarks().first() else emptyList()
+      val links = prefsRepo.malSyncLinksFlow.first()
+
+      var syncedCount = 0
+      var skippedCount = 0
+      var failedCount = 0
+      val syncedTitles = mutableListOf<String>()
+      val failedMessages = mutableListOf<String>()
+
+      for (hist in historyList) {
+        val existingLink = links[hist.animeId]
+        if (existingLink != null && existingLink.syncedWatchedEpisodes >= hist.episodeNumber) {
+          skippedCount++
+          continue
+        }
+        val candidates =
+          findMalMatchesForAnime(
+            title = hist.animeTitle,
+            existingMalId = existingLink?.malId,
+          ).getOrElse { err ->
+            failedCount++
+            failedMessages += "${hist.animeTitle}: ${err.message ?: "gagal mencari"}"
+            continue
+          }
+        val best = candidates.firstOrNull()
+        if (best == null) {
+          failedCount++
+          failedMessages += "${hist.animeTitle}: tidak ditemukan di MAL"
+          continue
+        }
+        val targetEpisodes = maxOf(hist.episodeNumber, best.myWatchedEpisodes)
+        val status =
+          when {
+            best.numEpisodes > 0 && targetEpisodes >= best.numEpisodes -> MalStatus.COMPLETED
+            best.myStatus == MalStatus.COMPLETED -> MalStatus.COMPLETED
+            else -> MalStatus.WATCHING
+          }
+        syncAnimeToMal(
+          kuramaAnimeId = hist.animeId,
+          title = hist.animeTitle,
+          watchedEpisodeNumber = targetEpisodes,
+          forceStatus = status,
+          selectedCandidate = best,
+          refreshStatsAfter = false,
+        ).onSuccess {
+          syncedCount++
+          syncedTitles += "${best.title} (Ep ${it.syncedWatchedEpisodes} • ${it.syncedStatus.labelId})"
+        }.onFailure { err ->
+          failedCount++
+          failedMessages += "${hist.animeTitle}: ${err.message ?: "gagal sync"}"
+        }
+      }
+
+      if (includeBookmarksAsPlanToWatch) {
+        val watchedIds = historyList.map { it.animeId }.toSet()
+        for (bm in bookmarkList) {
+          if (bm.id in watchedIds) continue
+          val existingLink = links[bm.id]
+          if (existingLink != null) {
+            skippedCount++
+            continue
+          }
+          val candidates =
+            findMalMatchesForAnime(title = bm.title).getOrElse {
+              failedCount++
+              continue
+            }
+          val best = candidates.firstOrNull()
+          if (best == null) {
+            failedCount++
+            continue
+          }
+          if (best.myStatus != null) {
+            // Preserve user's existing MAL status if already in their list
+            prefsRepo.upsertMalSyncLink(
+              MalSyncLink(
+                kuramaAnimeId = bm.id,
+                malId = best.malId,
+                malTitle = best.title,
+                malPosterUrl = best.posterUrl,
+                totalEpisodes = best.numEpisodes,
+                syncedStatus = best.myStatus,
+                syncedWatchedEpisodes = best.myWatchedEpisodes,
+                syncedScore = best.myScore,
+              ),
+            )
+            skippedCount++
+            continue
+          }
+          syncAnimeToMal(
+            kuramaAnimeId = bm.id,
+            title = bm.title,
+            totalEpisodesHint = bm.episodeText,
+            watchedEpisodeNumber = 0,
+            forceStatus = MalStatus.PLAN_TO_WATCH,
+            selectedCandidate = best,
+            refreshStatsAfter = false,
+          ).onSuccess {
+            syncedCount++
+            syncedTitles += "${best.title} (${it.syncedStatus.labelId})"
+          }.onFailure {
+            failedCount++
+          }
+        }
+      }
+
+      runCatching { refreshMalProfile() }
+      MalBatchSyncSummary(
+        syncedCount = syncedCount,
+        skippedCount = skippedCount,
+        failedCount = failedCount,
+        syncedTitles = syncedTitles,
+        failedMessages = failedMessages,
+      )
+    }
+
+  private suspend fun <T> withMalToken(block: suspend (String) -> T): T {
+    val activeToken = ensureValidMalAccessToken(forceRefresh = false)
+    return try {
+      block(activeToken)
+    } catch (_: MalUnauthorizedException) {
+      val refreshedToken = ensureValidMalAccessToken(forceRefresh = true)
+      try {
+        block(refreshedToken)
+      } catch (e: MalUnauthorizedException) {
+        prefsRepo.clearMalSession()
+        throw e
+      }
+    }
+  }
+
+  private suspend fun ensureValidMalAccessToken(forceRefresh: Boolean): String {
+    return malRefreshMutex.withLock {
+      val session =
+        prefsRepo.malSessionFlow.first()
+          ?: throw MalUnauthorizedException("Silakan login akun MyAnimeList terlebih dahulu.")
+      val expiringSoon = System.currentTimeMillis() + 60_000L >= session.expiresAtMs
+      if (!forceRefresh && !expiringSoon) {
+        return@withLock session.accessToken
+      }
+      if (session.refreshToken.isBlank()) {
+        prefsRepo.clearMalSession()
+        throw MalUnauthorizedException("Sesi MyAnimeList kedaluwarsa. Silakan login ulang.")
+      }
+      val refreshed =
+        try {
+          malApi.refreshAccessToken(session.refreshToken)
+        } catch (e: Exception) {
+          if (e is MalUnauthorizedException) prefsRepo.clearMalSession()
+          throw e
+        }
+      val newSession =
+        session.copy(
+          accessToken = refreshed.accessToken,
+          refreshToken = refreshed.refreshToken.ifBlank { session.refreshToken },
+          expiresAtMs = System.currentTimeMillis() + (refreshed.expiresIn * 1000L),
+        )
+      prefsRepo.saveMalSession(newSession)
+      newSession.accessToken
+    }
+  }
+
+  private fun parseTotalEpisodeCount(raw: String): Int? {
+    val match = Regex("(\\d+)").find(raw) ?: return null
+    return match.groupValues[1].toIntOrNull()?.takeIf { it > 0 }
+  }
+
+  private fun rankMalCandidates(
+    title: String,
+    altTitle: String,
+    candidates: List<MalAnimeCandidate>,
+  ): List<MalAnimeCandidate> {
+    val targetNorms =
+      listOf(title, altTitle)
+        .map { normalizeTitleForMatch(it) }
+        .filter { it.isNotBlank() }
+    val targetTokens = targetNorms.flatMap { it.split(' ') }.filter { it.length >= 2 }.toSet()
+
+    return candidates.sortedByDescending { cand ->
+      val candTitles =
+        (listOf(cand.title) + cand.alternativeTitles)
+          .map { normalizeTitleForMatch(it) }
+          .filter { it.isNotBlank() }
+      var score = 0.0
+      for (ct in candTitles) {
+        for (tt in targetNorms) {
+          if (ct == tt) score = maxOf(score, 100.0)
+          else if (ct.contains(tt) || tt.contains(ct)) score = maxOf(score, 70.0)
+        }
+      }
+      if (targetTokens.isNotEmpty()) {
+        val candTokens = candTitles.flatMap { it.split(' ') }.filter { it.length >= 2 }.toSet()
+        val intersection = targetTokens.intersect(candTokens).size
+        val union = targetTokens.union(candTokens).size.coerceAtLeast(1)
+        score += (intersection.toDouble() / union.toDouble()) * 50.0
+      }
+      score
+    }
+  }
+
+  fun streamMalExtendedInfo(
+    kuramaAnimeId: String,
+    title: String,
+    altTitle: String = "",
+    malIdHint: Int? = null,
+  ) = kotlinx.coroutines.flow.flow {
+    val existingMalId = prefsRepo.malSyncLinksFlow.first()[kuramaAnimeId]?.malId
+    malMetadataClient
+      .streamExtendedInfo(
+        title = title,
+        altTitle = altTitle,
+        malIdHint = existingMalId ?: malIdHint,
+      )
+      .collect { emit(it) }
+  }
+
+  suspend fun resolvePvStreams(
+    youtubeId: String?,
+    malId: Int?,
+    animeTitle: String,
+    altTitle: String = "",
+    extraTitles: List<String> = emptyList(),
+  ): List<PvDirectStream> {
+    return pvStreamResolver.resolvePlayableStreams(
+      youtubeId = youtubeId,
+      malId = malId,
+      animeTitle = animeTitle,
+      altTitle = altTitle,
+      extraTitles = extraTitles,
+    )
+  }
+
+  private fun normalizeTitleForMatch(raw: String): String {
+    return MyAnimeListApi.sanitizeSearchQuery(raw)
+      .lowercase()
+      .replace(Regex("[^a-z0-9\\s]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+  }
 }

@@ -64,11 +64,14 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Create temporary debug keystore
+      - name: Set up stable debug keystore
         run: |
           set -euo pipefail
-          if [ -f "./debug.keystore" ]; then
-            echo "Existing ./debug.keystore detected; skipping generation."
+          if [ -f "./debug.keystore.base64" ]; then
+            base64 -d ./debug.keystore.base64 > ./debug.keystore
+            echo "Successfully decoded ./debug.keystore from debug.keystore.base64 for stable signature (allowing app updates/overwrites)."
+          elif [ -f "./debug.keystore" ]; then
+            echo "Existing ./debug.keystore detected."
           else
             KEYTOOL_BIN=""
             if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/keytool" ]; then
@@ -96,7 +99,7 @@ jobs:
             echo "::error::Temporary ./debug.keystore could not be created or is empty."
             exit 1
           fi
-          echo "Temporary ./debug.keystore is ready."
+          echo "Debug keystore is ready."
 
       - name: Compute app version
         run: |
@@ -235,9 +238,8 @@ jobs:
             "- **Source Commit SHA:** ${GITHUB_SHA}" \
             "" \
             "**Important Notes:**" \
-            "- This APK is intended for testing purposes only." \
-            "- This APK is not a Play Store production release." \
-            "- This APK is signed only with a temporary debug keystore.")"
+            "- This APK is signed with the repository's stable debug keystore so it can update previous installations seamlessly." \
+            "- This APK is intended for testing purposes only.")"
 
           gh release create "$RELEASE_TAG" "$ASSET_PATH" \
             --target "$GITHUB_SHA" \

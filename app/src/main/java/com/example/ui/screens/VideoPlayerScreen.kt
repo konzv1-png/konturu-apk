@@ -1960,6 +1960,7 @@ private fun resolveCueZone(cue: Cue): SubtitleZone {
           else -> 2 // Bottom
         }
       }
+      cue.line == Cue.DIMEN_UNSET -> 2 // Default unpositioned standard subtitles to bottom
       cue.lineAnchor == Cue.ANCHOR_TYPE_START -> 0
       cue.lineAnchor == Cue.ANCHOR_TYPE_MIDDLE -> 1
       else -> 2

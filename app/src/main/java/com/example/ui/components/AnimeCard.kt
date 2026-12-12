@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +45,7 @@ fun AnimePosterCard(
     modifier =
       modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(8.dp))
+        .clip(RoundedCornerShape(10.dp))
         .clickable(onClick = onClick)
         .testTag("anime_card_${item.id}"),
   ) {
@@ -51,8 +53,23 @@ fun AnimePosterCard(
       modifier =
         Modifier.fillMaxWidth()
           .aspectRatio(0.68f)
-          .clip(RoundedCornerShape(8.dp))
-          .background(DarkSurfaceVariant),
+          .clip(RoundedCornerShape(10.dp))
+          .background(DarkSurfaceVariant)
+          .border(
+            BorderStroke(
+              width = 0.8.dp,
+              brush =
+                Brush.linearGradient(
+                  colors =
+                    listOf(
+                      Color.White.copy(alpha = 0.34f),
+                      Color.White.copy(alpha = 0.08f),
+                      Color.White.copy(alpha = 0.16f),
+                    ),
+                ),
+            ),
+            RoundedCornerShape(10.dp),
+          ),
     ) {
       AsyncImage(
         model = item.posterUrl,

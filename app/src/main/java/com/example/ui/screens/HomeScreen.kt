@@ -39,17 +39,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -62,16 +64,16 @@ import com.example.data.model.AnimeItem
 import com.example.data.model.HomeCatalog
 import com.example.data.model.HomeCategory
 import com.example.data.model.UiState
+import com.example.ui.components.AnimeBackdropPalette
+import com.example.ui.components.AnimeLiquidGlassBackdrop
 import com.example.ui.components.AnimePosterCard
 import com.example.ui.components.HeroBanner
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.TopOverlayBar
-import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.DarkBackground
-import com.example.ui.theme.DarkSurfaceElevated
+import com.example.ui.components.liquidGlass
 import com.example.ui.theme.KuramaGold
 import com.example.ui.theme.KuramaGreen
 import com.example.ui.theme.OutfitFontFamily
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 
 @Composable
@@ -88,26 +90,68 @@ fun HomeScreen(
   onLoadMoreSection: (HomeCategory) -> Unit = {},
   onRetry: () -> Unit,
   onOpenBrowserVerify: (String) -> Unit,
+  bottomContentPadding: Dp = 0.dp,
+  onBackdropAccentChanged: (Color) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val historyMap = remember(history) { history.associateBy { it.animeId } }
+  var backdropPalette by remember { mutableStateOf(AnimeBackdropPalette()) }
+  var activeHeroItem by remember { mutableStateOf<AnimeItem?>(null) }
 
-  BoxWithConstraints(modifier = modifier.fillMaxSize().background(DarkBackground)) {
+  val successCatalog = (homeState as? UiState.Success)?.data
+  val fallbackBackdropItem =
+    remember(successCatalog, selectedCategory) {
+      if (successCatalog == null) {
+        null
+      } else if (selectedCategory == HomeCategory.FOR_YOU) {
+        successCatalog.heroItems.firstOrNull()
+          ?: successCatalog.ongoingRow.firstOrNull()
+          ?: successCatalog.completedRow.firstOrNull()
+          ?: successCatalog.movieRow.firstOrNull()
+          ?: successCatalog.gridItems.firstOrNull()
+      } else {
+        successCatalog.heroItems.firstOrNull() ?: successCatalog.gridItems.firstOrNull()
+      }
+    }
+
+  LaunchedEffect(selectedCategory, successCatalog) {
+    activeHeroItem = fallbackBackdropItem
+  }
+
+  val effectivePosterUrl =
+    if (homeState is UiState.Success) {
+      activeHeroItem?.posterUrl?.takeIf { it.isNotBlank() } ?: fallbackBackdropItem?.posterUrl
+    } else {
+      null
+    }
+
+  LaunchedEffect(backdropPalette.vibrant) {
+    onBackdropAccentChanged(backdropPalette.vibrant)
+  }
+
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val columns = if (maxWidth >= 700.dp) 5 else 3
     val shelfCardWidth = if (maxWidth >= 700.dp) 136.dp else 118.dp
 
+    AnimeLiquidGlassBackdrop(
+      posterUrl = effectivePosterUrl,
+      palette = backdropPalette,
+      onPaletteExtracted = { backdropPalette = it },
+      modifier = Modifier.fillMaxSize(),
+    )
+
     when (homeState) {
       is UiState.Loading -> {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().padding(bottom = bottomContentPadding)) {
           Column(
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
             CircularProgressIndicator(color = KuramaGreen)
             Spacer(modifier = Modifier.height(12.dp))
             Text(
               text = "Memuat katalog Kuramanime...",
-              color = TextSecondary,
+              color = Color.White.copy(alpha = 0.90f),
               style = MaterialTheme.typography.bodyMedium,
             )
           }
@@ -115,75 +159,85 @@ fun HomeScreen(
             selectedCategory = selectedCategory,
             onSelectCategory = onSelectCategory,
             onSearchClick = onSearchClick,
+            accentTint = backdropPalette.vibrant,
           )
         }
       }
 
       is UiState.Error -> {
-        Box(modifier = Modifier.fillMaxSize()) {
-          Column(
+        Box(modifier = Modifier.fillMaxSize().padding(bottom = bottomContentPadding)) {
+          LiquidGlassSurface(
             modifier =
               Modifier.align(Alignment.Center)
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 24.dp),
+            shape = RoundedCornerShape(24.dp),
+            tintColor = backdropPalette.vibrant,
+            baseAlpha = 0.50f,
+            tintAlpha = 0.15f,
           ) {
-            Icon(
-              imageVector = Icons.Rounded.CloudOff,
-              contentDescription = null,
-              tint = KuramaGreen,
-              modifier = Modifier.size(56.dp),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-              text = "Tidak Dapat Memuat Halaman",
-              fontFamily = OutfitFontFamily,
-              fontWeight = FontWeight.Bold,
-              fontSize = 18.sp,
-              color = Color.White,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              text = homeState.message,
-              color = TextSecondary,
-              textAlign = TextAlign.Center,
-              style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(modifier = Modifier.height(18.dp))
             Column(
+              modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              if (homeState.needsBrowserVerification || homeState.targetUrl.isNotBlank()) {
-                Button(
-                  onClick = { onOpenBrowserVerify(homeState.targetUrl) },
-                  colors =
-                    ButtonDefaults.buttonColors(
-                      containerColor = KuramaGreen,
-                      contentColor = Color.Black,
-                    ),
-                  modifier = Modifier.testTag("home_verify_button"),
+              Icon(
+                imageVector = Icons.Rounded.CloudOff,
+                contentDescription = null,
+                tint = KuramaGreen,
+                modifier = Modifier.size(56.dp),
+              )
+              Spacer(modifier = Modifier.height(12.dp))
+              Text(
+                text = "Tidak Dapat Memuat Halaman",
+                fontFamily = OutfitFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = Color.White,
+              )
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = homeState.message,
+                color = TextSecondary,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+              )
+              Spacer(modifier = Modifier.height(18.dp))
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                if (homeState.needsBrowserVerification || homeState.targetUrl.isNotBlank()) {
+                  Button(
+                    onClick = { onOpenBrowserVerify(homeState.targetUrl) },
+                    colors =
+                      ButtonDefaults.buttonColors(
+                        containerColor = KuramaGreen,
+                        contentColor = Color.Black,
+                      ),
+                    modifier = Modifier.testTag("home_verify_button"),
+                  ) {
+                    Icon(
+                      Icons.Rounded.VerifiedUser,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Verifikasi Browser", fontWeight = FontWeight.Bold)
+                  }
+                }
+                OutlinedButton(
+                  onClick = onRetry,
+                  border = BorderStroke(1.dp, KuramaGold.copy(alpha = 0.65f)),
+                  modifier = Modifier.testTag("home_retry_button"),
                 ) {
                   Icon(
-                    Icons.Rounded.VerifiedUser,
+                    Icons.Rounded.Refresh,
                     contentDescription = null,
+                    tint = KuramaGold,
                     modifier = Modifier.size(18.dp),
                   )
                   Spacer(modifier = Modifier.width(6.dp))
-                  Text("Verifikasi Browser", fontWeight = FontWeight.Bold)
+                  Text("Coba Lagi", color = KuramaGold, fontWeight = FontWeight.Bold)
                 }
-              }
-              OutlinedButton(
-                onClick = onRetry,
-                modifier = Modifier.testTag("home_retry_button"),
-              ) {
-                Icon(
-                  Icons.Rounded.Refresh,
-                  contentDescription = null,
-                  tint = KuramaGold,
-                  modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Coba Lagi", color = KuramaGold, fontWeight = FontWeight.Bold)
               }
             }
           }
@@ -191,6 +245,7 @@ fun HomeScreen(
             selectedCategory = selectedCategory,
             onSelectCategory = onSelectCategory,
             onSearchClick = onSearchClick,
+            accentTint = backdropPalette.vibrant,
           )
         }
       }
@@ -214,8 +269,8 @@ fun HomeScreen(
               }
 
             LazyColumn(
-              contentPadding = PaddingValues(bottom = 24.dp),
-              verticalArrangement = Arrangement.spacedBy(18.dp),
+              contentPadding = PaddingValues(bottom = 24.dp + bottomContentPadding),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
               modifier = Modifier.fillMaxSize().testTag("home_anime_shelves"),
             ) {
               if (catalog.heroItems.isNotEmpty()) {
@@ -224,6 +279,8 @@ fun HomeScreen(
                     items = catalog.heroItems,
                     onAnimeClick = onAnimeClick,
                     onPlayClick = onHeroPlayClick,
+                    onActiveAnimeChanged = { activeHeroItem = it },
+                    accentTint = backdropPalette.vibrant,
                   )
                 }
               } else {
@@ -234,16 +291,18 @@ fun HomeScreen(
 
               if (homeState.isFromCache) {
                 item(key = "cache_notice") {
-                  Surface(
-                    color = DarkSurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
+                  LiquidGlassSurface(
+                    tintColor = KuramaGold,
+                    shape = RoundedCornerShape(14.dp),
+                    baseAlpha = 0.42f,
+                    tintAlpha = 0.16f,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                   ) {
                     Text(
                       text = "Menampilkan cache lokal. Ketuk tab untuk muat ulang.",
                       color = KuramaGold,
                       fontSize = 12.sp,
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                   }
                 }
@@ -257,6 +316,7 @@ fun HomeScreen(
                     items = ongoingItems,
                     cardWidth = shelfCardWidth,
                     historyMap = historyMap,
+                    shelfTint = backdropPalette.vibrant,
                     isLoadingMore = HomeCategory.ONGOING in loadingMoreSections,
                     canLoadMore = HomeCategory.ONGOING !in exhaustedSections,
                     testTag = "shelf_ongoing_row",
@@ -275,6 +335,7 @@ fun HomeScreen(
                     items = catalog.completedRow,
                     cardWidth = shelfCardWidth,
                     historyMap = historyMap,
+                    shelfTint = backdropPalette.secondary,
                     isLoadingMore = HomeCategory.COMPLETED in loadingMoreSections,
                     canLoadMore = HomeCategory.COMPLETED !in exhaustedSections,
                     testTag = "shelf_completed_row",
@@ -293,6 +354,7 @@ fun HomeScreen(
                     items = catalog.movieRow,
                     cardWidth = shelfCardWidth,
                     historyMap = historyMap,
+                    shelfTint = backdropPalette.vibrant,
                     isLoadingMore = HomeCategory.MOVIE in loadingMoreSections,
                     canLoadMore = HomeCategory.MOVIE !in exhaustedSections,
                     testTag = "shelf_movie_row",
@@ -311,6 +373,7 @@ fun HomeScreen(
                     items = extraItems,
                     cardWidth = shelfCardWidth,
                     historyMap = historyMap,
+                    shelfTint = backdropPalette.secondary,
                     isLoadingMore = false,
                     canLoadMore = false,
                     testTag = "shelf_extra_row",
@@ -343,7 +406,7 @@ fun HomeScreen(
             LazyVerticalGrid(
               state = gridState,
               columns = GridCells.Fixed(columns),
-              contentPadding = PaddingValues(bottom = 24.dp),
+              contentPadding = PaddingValues(bottom = 24.dp + bottomContentPadding),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
               verticalArrangement = Arrangement.spacedBy(14.dp),
               modifier = Modifier.fillMaxSize().testTag("home_anime_grid"),
@@ -354,6 +417,8 @@ fun HomeScreen(
                     items = catalog.heroItems,
                     onAnimeClick = onAnimeClick,
                     onPlayClick = onHeroPlayClick,
+                    onActiveAnimeChanged = { activeHeroItem = it },
+                    accentTint = backdropPalette.vibrant,
                   )
                 }
               } else {
@@ -364,16 +429,18 @@ fun HomeScreen(
 
               if (homeState.isFromCache) {
                 item(span = { GridItemSpan(columns) }) {
-                  Surface(
-                    color = DarkSurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
+                  LiquidGlassSurface(
+                    tintColor = KuramaGold,
+                    shape = RoundedCornerShape(14.dp),
+                    baseAlpha = 0.42f,
+                    tintAlpha = 0.16f,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                   ) {
                     Text(
                       text = "Menampilkan cache lokal. Ketuk tab untuk muat ulang.",
                       color = KuramaGold,
                       fontSize = 12.sp,
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                   }
                 }
@@ -381,7 +448,7 @@ fun HomeScreen(
 
               item(span = { GridItemSpan(columns) }) {
                 Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Box(
@@ -389,14 +456,18 @@ fun HomeScreen(
                       Modifier.width(4.dp)
                         .height(18.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(KuramaGreen),
+                        .background(
+                          Brush.verticalGradient(
+                            colors = listOf(KuramaGreen, backdropPalette.vibrant),
+                          ),
+                        ),
                   )
                   Spacer(modifier = Modifier.width(8.dp))
                   Text(
                     text = selectedCategory.label,
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
+                    fontSize = 18.sp,
                     color = Color.White,
                   )
                 }
@@ -436,15 +507,25 @@ fun HomeScreen(
                         strokeWidth = 2.5.dp,
                       )
                     } else {
-                      OutlinedButton(
-                        onClick = { onLoadMoreSection(selectedCategory) },
-                        border = BorderStroke(1.dp, KuramaGreen.copy(alpha = 0.6f)),
-                        modifier = Modifier.testTag("category_load_more_button"),
+                      Box(
+                        modifier =
+                          Modifier.minimumInteractiveComponentSize()
+                            .liquidGlass(
+                              shape = RoundedCornerShape(50),
+                              tintColor = backdropPalette.vibrant,
+                              baseAlpha = 0.44f,
+                              tintAlpha = 0.18f,
+                            )
+                            .clickable { onLoadMoreSection(selectedCategory) }
+                            .padding(horizontal = 22.dp, vertical = 11.dp)
+                            .testTag("category_load_more_button"),
+                        contentAlignment = Alignment.Center,
                       ) {
                         Text(
                           text = "Muat Anime Lebih Lama",
-                          color = KuramaGreen,
+                          color = Color.White,
                           fontWeight = FontWeight.SemiBold,
+                          fontSize = 13.sp,
                         )
                       }
                     }
@@ -459,6 +540,7 @@ fun HomeScreen(
             selectedCategory = selectedCategory,
             onSelectCategory = onSelectCategory,
             onSearchClick = onSearchClick,
+            accentTint = backdropPalette.vibrant,
           )
         }
       }
@@ -473,6 +555,7 @@ private fun HorizontalAnimeShelf(
   items: List<AnimeItem>,
   cardWidth: Dp,
   historyMap: Map<String, HistoryEntity>,
+  shelfTint: Color,
   isLoadingMore: Boolean,
   canLoadMore: Boolean,
   testTag: String,
@@ -495,145 +578,160 @@ private fun HorizontalAnimeShelf(
     }
   }
 
-  Column(modifier = Modifier.fillMaxWidth()) {
+  Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.weight(1f),
-      ) {
-        Box(
-          modifier =
-            Modifier.width(4.dp)
-              .height(20.dp)
-              .clip(RoundedCornerShape(2.dp))
-              .background(KuramaGreen),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column {
-          Text(
-            text = title,
-            fontFamily = OutfitFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 17.sp,
-            color = Color.White,
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier =
+              Modifier.width(4.dp)
+                .height(20.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(KuramaGreen, shelfTint),
+                  ),
+                ),
           )
-          if (!subtitle.isNullOrBlank()) {
+          Spacer(modifier = Modifier.width(8.dp))
+          Column {
             Text(
-              text = subtitle,
-              color = TextMuted,
-              fontSize = 11.sp,
+              text = title,
+              fontFamily = OutfitFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 17.sp,
+              color = Color.White,
+            )
+            if (!subtitle.isNullOrBlank()) {
+              Text(
+                text = subtitle,
+                color = Color.White.copy(alpha = 0.70f),
+                fontSize = 11.sp,
+              )
+            }
+          }
+        }
+
+        if (onSeeAllClick != null) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .liquidGlass(
+                  shape = RoundedCornerShape(50),
+                  tintColor = shelfTint,
+                  baseAlpha = 0.34f,
+                  tintAlpha = 0.18f,
+                  borderWidth = 0.7.dp,
+                  topSheenAlpha = 0.10f,
+                )
+                .clickable(onClick = onSeeAllClick)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("${testTag}_see_all"),
+          ) {
+            Text(
+              text = "Semua",
+              color = Color.White,
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 12.sp,
+            )
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+              contentDescription = "Lihat semua $title",
+              tint = KuramaGreen,
+              modifier = Modifier.size(18.dp),
             )
           }
         }
       }
 
-      if (onSeeAllClick != null) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          modifier =
-            Modifier.minimumInteractiveComponentSize()
-              .clip(RoundedCornerShape(10.dp))
-              .clickable(onClick = onSeeAllClick)
-              .padding(horizontal = 8.dp, vertical = 6.dp)
-              .testTag("${testTag}_see_all"),
-        ) {
-          Text(
-            text = "Semua",
-            color = KuramaGreen,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-          )
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = "Lihat semua $title",
-            tint = KuramaGreen,
-            modifier = Modifier.size(18.dp),
+      Spacer(modifier = Modifier.height(10.dp))
+
+      LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+      ) {
+        items(
+          items = items,
+          key = { item -> "${testTag}_${item.id}_${item.slug}" },
+        ) { anime ->
+          val hist = historyMap[anime.id]
+          val progress =
+            if (hist != null && hist.durationMs > 0) {
+              hist.positionMs.toFloat() / hist.durationMs.toFloat()
+            } else null
+          AnimePosterCard(
+            item = anime,
+            watchProgress = progress,
+            onClick = { onAnimeClick(anime) },
+            modifier = Modifier.width(cardWidth),
           )
         }
-      }
-    }
 
-    Spacer(modifier = Modifier.height(10.dp))
-
-    LazyRow(
-      state = listState,
-      contentPadding = PaddingValues(horizontal = 12.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      modifier = Modifier.fillMaxWidth().testTag(testTag),
-    ) {
-      items(
-        items = items,
-        key = { item -> "${testTag}_${item.id}_${item.slug}" },
-      ) { anime ->
-        val hist = historyMap[anime.id]
-        val progress =
-          if (hist != null && hist.durationMs > 0) {
-            hist.positionMs.toFloat() / hist.durationMs.toFloat()
-          } else null
-        AnimePosterCard(
-          item = anime,
-          watchProgress = progress,
-          onClick = { onAnimeClick(anime) },
-          modifier = Modifier.width(cardWidth),
-        )
-      }
-
-      if (isLoadingMore || canLoadMore) {
-        item(key = "${testTag}_load_more") {
-          Surface(
-            color = DarkSurfaceElevated,
-            border = BorderStroke(1.dp, BorderSubtle),
-            shape = RoundedCornerShape(8.dp),
-            modifier =
-              Modifier.width(cardWidth)
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = !isLoadingMore, onClick = onLoadMore)
-                .testTag("${testTag}_load_more_card"),
-          ) {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(12.dp),
-              verticalArrangement = Arrangement.Center,
-              horizontalAlignment = Alignment.CenterHorizontally,
+        if (isLoadingMore || canLoadMore) {
+          item(key = "${testTag}_load_more") {
+            Box(
+              modifier =
+                Modifier.width(cardWidth)
+                  .aspectRatio(0.68f)
+                  .liquidGlass(
+                    shape = RoundedCornerShape(10.dp),
+                    tintColor = shelfTint,
+                    baseAlpha = 0.42f,
+                    tintAlpha = 0.18f,
+                    borderWidth = 0.8.dp,
+                    topSheenAlpha = 0.12f,
+                  )
+                  .clickable(enabled = !isLoadingMore, onClick = onLoadMore)
+                  .testTag("${testTag}_load_more_card"),
             ) {
-              if (isLoadingMore) {
-                CircularProgressIndicator(
-                  color = KuramaGreen,
-                  modifier = Modifier.size(26.dp),
-                  strokeWidth = 2.5.dp,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                  text = "Memuat...",
-                  color = TextSecondary,
-                  fontSize = 12.sp,
-                  textAlign = TextAlign.Center,
-                )
-              } else {
-                Icon(
-                  imageVector = Icons.Rounded.AddCircleOutline,
-                  contentDescription = "Muat anime lainnya",
-                  tint = KuramaGreen,
-                  modifier = Modifier.size(30.dp),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                  text = "Muat Anime\nLebih Lama",
-                  color = Color.White,
-                  fontWeight = FontWeight.SemiBold,
-                  fontSize = 12.sp,
-                  lineHeight = 16.sp,
-                  textAlign = TextAlign.Center,
-                )
+              Column(
+                modifier = Modifier.fillMaxSize().padding(12.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+              ) {
+                if (isLoadingMore) {
+                  CircularProgressIndicator(
+                    color = KuramaGreen,
+                    modifier = Modifier.size(26.dp),
+                    strokeWidth = 2.5.dp,
+                  )
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Text(
+                    text = "Memuat...",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Rounded.AddCircleOutline,
+                    contentDescription = "Muat anime lainnya",
+                    tint = KuramaGreen,
+                    modifier = Modifier.size(30.dp),
+                  )
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Text(
+                    text = "Muat Anime\nLebih Lama",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center,
+                  )
+                }
               }
             }
           }
         }
-      }
     }
   }
 }

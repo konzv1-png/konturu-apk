@@ -12,6 +12,8 @@ import com.example.data.model.AnimeItem
 import com.example.data.model.DecoderMode
 import com.example.data.model.HomeCatalog
 import com.example.data.model.HomeCategory
+import com.example.data.model.MalAuthSession
+import com.example.data.model.MalSyncLink
 import com.example.data.model.ScheduleDay
 import com.example.data.model.SubtitleFontPreset
 import com.example.data.model.UiState
@@ -92,6 +94,38 @@ class MainViewModel(private val repository: KuramanimeRepository) : ViewModel() 
       SharingStarted.WhileSubscribed(5000),
       emptyList(),
     )
+
+  val malSession: StateFlow<MalAuthSession?> =
+    repository.malSessionFlow.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      null,
+    )
+
+  val malAutoSync: StateFlow<Boolean> =
+    repository.malAutoSyncFlow.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      true,
+    )
+
+  val malSyncLinks: StateFlow<Map<String, MalSyncLink>> =
+    repository.malSyncLinksFlow.stateIn(
+      viewModelScope,
+      SharingStarted.WhileSubscribed(5000),
+      emptyMap(),
+    )
+
+  val isMalConfigured: Boolean = repository.isMalClientConfigured()
+
+  private val _malPendingAuthUri = MutableStateFlow<Uri?>(null)
+  val malPendingAuthUri: StateFlow<Uri?> = _malPendingAuthUri.asStateFlow()
+
+  private val _malIsBusy = MutableStateFlow(false)
+  val malIsBusy: StateFlow<Boolean> = _malIsBusy.asStateFlow()
+
+  private val _malFeedbackMessage = MutableStateFlow<String?>(null)
+  val malFeedbackMessage: StateFlow<String?> = _malFeedbackMessage.asStateFlow()
 
   init {
     loadHome(HomeCategory.FOR_YOU)
@@ -406,6 +440,97 @@ class MainViewModel(private val repository: KuramanimeRepository) : ViewModel() 
     loadHome(_selectedCategory.value)
     loadExplore(resetPage = true)
     loadSchedule(_selectedDay.value)
+  }
+
+  fun startMalLogin() {
+    if (!repository.isMalClientConfigured()) {
+      _malFeedbackMessage.value =
+        "MAL_CLIENT_ID belum diatur. Tambahkan MAL_CLIENT_ID di panel Secrets AI Studio dengan redirect kuramanime://mal/callback."
+      return
+    }
+    viewModelScope.launch {
+      _malIsBusy.value = true
+      repository.beginMalOAuth()
+        .onSuccess { authUri ->
+          _malPendingAuthUri.value = authUri
+        }
+        .onFailure { err ->
+          _malFeedbackMessage.value = err.message ?: "Gagal memulai login MyAnimeList."
+        }
+      _malIsBusy.value = false
+    }
+  }
+
+  fun clearPendingMalAuthUri() {
+    _malPendingAuthUri.value = null
+  }
+
+  fun handleMalRedirect(uri: Uri) {
+    viewModelScope.launch {
+      _malIsBusy.value = true
+      repository.handleMalOAuthCallback(uri)
+        .onSuccess { session ->
+          _malFeedbackMessage.value = "Berhasil masuk ke MyAnimeList sebagai ${session.username}!"
+        }
+        .onFailure { err ->
+          _malFeedbackMessage.value = err.message ?: "Login MyAnimeList gagal."
+        }
+      _malIsBusy.value = false
+    }
+  }
+
+  fun logoutMal() {
+    viewModelScope.launch {
+      repository.logoutMal()
+      _malFeedbackMessage.value = "Akun MyAnimeList telah dikeluarkan."
+    }
+  }
+
+  fun refreshMalProfile() {
+    viewModelScope.launch {
+      _malIsBusy.value = true
+      repository.refreshMalProfile()
+        .onSuccess { session ->
+          _malFeedbackMessage.value =
+            "Profil ${session.username} diperbarui (${session.watchingCount} ditonton, ${session.completedCount} selesai)."
+        }
+        .onFailure { err ->
+          _malFeedbackMessage.value = err.message ?: "Gagal memperbarui profil MyAnimeList."
+        }
+      _malIsBusy.value = false
+    }
+  }
+
+  fun setMalAutoSync(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setMalAutoSync(enabled)
+    }
+  }
+
+  fun syncAllHistoryToMal(includeBookmarksAsPlanToWatch: Boolean = false) {
+    viewModelScope.launch {
+      if (_malIsBusy.value) return@launch
+      _malIsBusy.value = true
+      _malFeedbackMessage.value = "Menyinkronkan daftar tontonan ke MyAnimeList..."
+      repository.syncAllLocalHistoryToMal(includeBookmarksAsPlanToWatch)
+        .onSuccess { summary ->
+          _malFeedbackMessage.value =
+            buildString {
+              append("Sinkronisasi selesai: ${summary.syncedCount} diperbarui")
+              if (summary.skippedCount > 0) append(", ${summary.skippedCount} sudah terbaru")
+              if (summary.failedCount > 0) append(", ${summary.failedCount} gagal")
+              append(".")
+            }
+        }
+        .onFailure { err ->
+          _malFeedbackMessage.value = err.message ?: "Gagal menyinkronkan ke MyAnimeList."
+        }
+      _malIsBusy.value = false
+    }
+  }
+
+  fun clearMalFeedback() {
+    _malFeedbackMessage.value = null
   }
 
   companion object {

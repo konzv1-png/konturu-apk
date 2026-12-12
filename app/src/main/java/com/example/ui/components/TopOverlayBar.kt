@@ -54,6 +54,7 @@ fun TopOverlayBar(
   onSelectCategory: (HomeCategory) -> Unit,
   onSearchClick: () -> Unit,
   searchPlaceholder: String = "Cari anime sub Indo...",
+  accentTint: Color = KuramaGreen,
   modifier: Modifier = Modifier,
 ) {
   Column(
@@ -64,16 +65,16 @@ fun TopOverlayBar(
           Brush.verticalGradient(
             colors =
               listOf(
-                DarkBackground.copy(alpha = 0.88f),
-                DarkBackground.copy(alpha = 0.52f),
+                Color(0xFF07090F).copy(alpha = 0.84f),
+                accentTint.copy(alpha = 0.14f),
                 Color.Transparent,
               ),
           ),
         )
         .windowInsetsPadding(WindowInsets.statusBars)
-        .padding(top = 8.dp, bottom = 6.dp),
+        .padding(top = 8.dp, bottom = 8.dp),
   ) {
-    // Top Brand + Search Bar + Golden Pill
+    // Top Brand + Liquid Glass Search Bar
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -109,8 +110,14 @@ fun TopOverlayBar(
         modifier =
           Modifier.weight(1f)
             .height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
-            .background(Color.White.copy(alpha = 0.16f))
+            .liquidGlass(
+              shape = RoundedCornerShape(19.dp),
+              tintColor = accentTint,
+              baseAlpha = 0.42f,
+              tintAlpha = 0.16f,
+              borderWidth = 0.9.dp,
+              topSheenAlpha = 0.14f,
+            )
             .clickable(onClick = onSearchClick)
             .padding(horizontal = 14.dp)
             .testTag("home_search_bar"),
@@ -118,7 +125,7 @@ fun TopOverlayBar(
       ) {
         Text(
           text = searchPlaceholder,
-          color = Color.White.copy(alpha = 0.82f),
+          color = Color.White.copy(alpha = 0.86f),
           style = MaterialTheme.typography.bodyMedium,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -128,7 +135,7 @@ fun TopOverlayBar(
         Icon(
           imageVector = Icons.Rounded.Search,
           contentDescription = "Cari anime",
-          tint = Color.White.copy(alpha = 0.9f),
+          tint = Color.White.copy(alpha = 0.92f),
           modifier = Modifier.size(20.dp),
         )
       }
@@ -136,13 +143,13 @@ fun TopOverlayBar(
 
     Spacer(modifier = Modifier.height(10.dp))
 
-    // Category Tabs Row with Kuramanime orange active indicator
+    // Clean text-based Category Tabs Row with small active bar indicator
     Row(
       modifier =
         Modifier.fillMaxWidth()
           .horizontalScroll(rememberScrollState())
           .padding(horizontal = 14.dp),
-      horizontalArrangement = Arrangement.spacedBy(20.dp),
+      horizontalArrangement = Arrangement.spacedBy(18.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       HomeCategory.entries.forEach { category ->
@@ -152,18 +159,18 @@ fun TopOverlayBar(
           modifier =
             Modifier.clip(RoundedCornerShape(8.dp))
               .clickable { onSelectCategory(category) }
-              .padding(vertical = 4.dp)
+              .padding(horizontal = 2.dp, vertical = 4.dp)
               .testTag("category_tab_${category.name.lowercase()}"),
         ) {
           Text(
             text = category.label,
             fontFamily = OutfitFontFamily,
-            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-            fontSize = if (isSelected) 19.sp else 15.sp,
-            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.72f),
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            fontSize = if (isSelected) 16.sp else 14.sp,
+            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.76f),
           )
+          Spacer(modifier = Modifier.height(3.dp))
           if (isSelected) {
-            Spacer(modifier = Modifier.height(3.dp))
             Box(
               modifier =
                 Modifier.width(24.dp)
@@ -171,6 +178,8 @@ fun TopOverlayBar(
                   .clip(RoundedCornerShape(2.dp))
                   .background(KuramaGreen),
             )
+          } else {
+            Spacer(modifier = Modifier.height(3.dp))
           }
         }
       }
